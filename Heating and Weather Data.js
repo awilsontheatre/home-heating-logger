@@ -203,3 +203,37 @@ function doPost(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 }
+
+function triggerGitHubLogger() {
+  const token = PropertiesService.getScriptProperties().getProperty("GITHUB_PAT");
+  if (!token || !token.trim()) {
+    throw new Error("Missing GITHUB_PAT in Script Properties.");
+  }
+
+  const url =
+    "https://api.github.com/repos/awilsontheatre/home-heating-logger/actions/workflows/logger.yml/dispatches";
+  const response = UrlFetchApp.fetch(url, {
+    method: "post",
+    contentType: "application/json",
+    headers: {
+      Authorization: "Bearer " + token.trim(),
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28"
+    },
+    payload: JSON.stringify({ ref: "main" }),
+    muteHttpExceptions: true
+  });
+
+  const statusCode = response.getResponseCode();
+  if (statusCode === 204) {
+    Logger.log("Successfully triggered GitHub Actions workflow logger.yml (HTTP 204).");
+    return;
+  }
+
+  throw new Error(
+    "Failed to trigger GitHub Actions workflow (HTTP " +
+      statusCode +
+      "): " +
+      response.getContentText()
+  );
+}
