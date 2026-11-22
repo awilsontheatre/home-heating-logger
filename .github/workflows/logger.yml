@@ -40,3 +40,5 @@ jobs:
           WEATHER_LON: ${{ secrets.WEATHER_LON }}
           WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
         run: node fetcher/index.js
+
+# Re-index schedule
