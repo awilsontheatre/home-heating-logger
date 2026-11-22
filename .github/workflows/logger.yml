@@ -1,0 +1,42 @@
+name: Home Heating Logger
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: home-heating-logger
+  cancel-in-progress: false
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: fetcher/package-lock.json
+
+      - name: Install fetcher dependencies
+        working-directory: fetcher
+        run: npm ci
+
+      - name: Run heating and weather fetcher
+        env:
+          HIVE_USERNAME: ${{ secrets.HIVE_USERNAME }}
+          HIVE_PASSWORD: ${{ secrets.HIVE_PASSWORD }}
+          HIVE_TOKENS_JSON: ${{ secrets.HIVE_TOKENS_JSON }}
+          BRIGHT_USERNAME: ${{ secrets.BRIGHT_USERNAME }}
+          BRIGHT_PASSWORD: ${{ secrets.BRIGHT_PASSWORD }}
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+          WEATHER_LAT: ${{ secrets.WEATHER_LAT }}
+          WEATHER_LON: ${{ secrets.WEATHER_LON }}
+          WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
+        run: node fetcher/index.js
