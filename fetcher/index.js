@@ -456,47 +456,106 @@ async function fetchHiveThermostat() {
   };
 }
 
-async function fetchWeather(apiKey, weatherLat, weatherLon) {
-  const url =
-    `https://api.openweathermap.org/data/2.5/weather` +
-    `?lat=${encodeURIComponent(weatherLat)}&lon=${encodeURIComponent(weatherLon)}&units=metric&appid=${encodeURIComponent(apiKey)}`;
+const OPEN_METEO_CURRENT_FIELDS = [
+  'temperature_2m',
+  'relative_humidity_2m',
+  'weather_code',
+  'cloud_cover',
+  'wind_speed_10m',
+  'wind_gusts_10m',
+  'wind_direction_10m',
+].join(',');
+
+const WMO_WEATHER_CODES = {
+  0: 'Clear sky',
+  1: 'Mainly clear',
+  2: 'Partly cloudy',
+  3: 'Overcast',
+  45: 'Fog',
+  48: 'Freezing fog',
+  51: 'Light drizzle',
+  53: 'Moderate drizzle',
+  55: 'Dense drizzle',
+  56: 'Light freezing drizzle',
+  57: 'Dense freezing drizzle',
+  61: 'Light rain',
+  63: 'Moderate rain',
+  65: 'Heavy rain',
+  66: 'Light freezing rain',
+  67: 'Heavy freezing rain',
+  71: 'Light snow',
+  73: 'Moderate snow',
+  75: 'Heavy snow',
+  77: 'Snow grains',
+  80: 'Light rain showers',
+  81: 'Moderate rain showers',
+  82: 'Heavy rain showers',
+  85: 'Light snow showers',
+  86: 'Heavy snow showers',
+  95: 'Thunderstorm',
+  96: 'Thunderstorm with light hail',
+  99: 'Thunderstorm with heavy hail',
+};
+
+function describeWmoWeatherCode(code) {
+  if (typeof code !== 'number' || !Number.isFinite(code)) {
+    return 'unknown';
+  }
+  return WMO_WEATHER_CODES[code] ?? `Weather code ${code}`;
+}
+
+async function fetchWeather(weatherLat, weatherLon) {
+  const params = new URLSearchParams({
+    latitude: String(weatherLat),
+    longitude: String(weatherLon),
+    current: OPEN_METEO_CURRENT_FIELDS,
+    wind_speed_unit: 'mph',
+    timezone: 'Europe/London',
+  });
+  const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
 
   const res = await fetch(url);
-  if (res.status === 401) {
-    console.warn(
-      'Warning: OpenWeatherMap returned 401 (API key may still be activating). Continuing with null weather values.'
-    );
-    return {
-      outdoorTemp: null,
-      weatherCondition: null,
-      windSpeedMph: null,
-      cloudsPct: null,
-      outdoorHumidityPct: null,
-    };
-  }
-
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`OpenWeatherMap request failed (${res.status}): ${body}`);
+    throw new Error(`Open-Meteo request failed (${res.status}): ${body}`);
   }
 
   const data = await res.json();
-  const outdoorTemp = data.main?.temp ?? null;
-  const weatherCondition =
-    data.weather?.[0]?.description ?? data.weather?.[0]?.main ?? 'unknown';
+  const current = data.current || {};
+  const outdoorTemp =
+    typeof current.temperature_2m === 'number' ? current.temperature_2m : null;
+  const weatherCode =
+    typeof current.weather_code === 'number' ? current.weather_code : null;
+  const weatherCondition = describeWmoWeatherCode(weatherCode);
   const windSpeedMph =
-    typeof data.wind?.speed === 'number'
-      ? Math.round(data.wind.speed * 2.23694 * 10) / 10
+    typeof current.wind_speed_10m === 'number'
+      ? Math.round(current.wind_speed_10m * 10) / 10
       : null;
-  const cloudsPct = data.clouds?.all ?? null;
-  const outdoorHumidityPct = data.main?.humidity ?? null;
+  const windGustsMph =
+    typeof current.wind_gusts_10m === 'number'
+      ? Math.round(current.wind_gusts_10m * 10) / 10
+      : null;
+  const windDirectionDeg =
+    typeof current.wind_direction_10m === 'number'
+      ? current.wind_direction_10m
+      : null;
+  const cloudsPct =
+    typeof current.cloud_cover === 'number' ? current.cloud_cover : null;
+  const outdoorHumidityPct =
+    typeof current.relative_humidity_2m === 'number'
+      ? current.relative_humidity_2m
+      : null;
 
   return {
     outdoorTemp,
     weatherCondition,
+    weatherCode,
     windSpeedMph,
+    windGustsMph,
+    windDirectionDeg,
     cloudsPct,
     outdoorHumidityPct,
+    observedAt: current.time ?? null,
   };
 }
 
@@ -792,7 +851,6 @@ async function postToWebApp(webAppUrl, payload) {
 }
 
 async function main() {
-  const openWeatherApiKey = requireEnv('OPENWEATHER_API_KEY');
   const weatherLat = requireEnv('WEATHER_LAT');
   const weatherLon = requireEnv('WEATHER_LON');
   const webAppUrl = requireEnv('WEB_APP_URL');
@@ -808,9 +866,9 @@ async function main() {
   }
 
   if (!IS_GITHUB_ACTIONS) {
-    console.log(`Fetching OpenWeatherMap data for lat=${weatherLat}, lon=${weatherLon}...`);
+    console.log(`Fetching Open-Meteo weather data for lat=${weatherLat}, lon=${weatherLon}...`);
   }
-  const weather = await fetchWeather(openWeatherApiKey, weatherLat, weatherLon);
+  const weather = await fetchWeather(weatherLat, weatherLon);
   if (IS_GITHUB_ACTIONS) {
     console.log('Weather fetched.');
   } else {
@@ -862,6 +920,8 @@ async function main() {
     windSpeedMph: weather.windSpeedMph,
     cloudsPct: weather.cloudsPct,
     outdoorHumidityPct: weather.outdoorHumidityPct,
+    windGustsMph: weather.windGustsMph,
+    windDirectionDeg: weather.windDirectionDeg,
   };
 
   if (shouldFetchBright && Array.isArray(meterIntervals) && meterIntervals.length > 0) {
@@ -883,6 +943,8 @@ async function main() {
         windSpeedMph: payload.windSpeedMph,
         cloudsPct: payload.cloudsPct,
         outdoorHumidityPct: payload.outdoorHumidityPct,
+        windGustsMph: payload.windGustsMph,
+        windDirectionDeg: payload.windDirectionDeg,
         meterIntervalsCount: Array.isArray(payload.meterIntervals)
           ? payload.meterIntervals.length
           : 'omitted',
@@ -900,7 +962,14 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('Error:', err.message || err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('Error:', err.message || err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  fetchWeather,
+  describeWmoWeatherCode,
+};

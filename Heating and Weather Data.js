@@ -6,7 +6,9 @@ const MAIN_SHEET_EXTRA_HEADERS = [
   "Optimum Start Active",
   "Wind Speed (mph)",
   "Clouds (%)",
-  "Outdoor Humidity (%)"
+  "Outdoor Humidity (%)",
+  "Wind Gusts (mph)",
+  "Wind Direction (°)"
 ];
 
 function normalizeIntervalKey(value) {
@@ -177,7 +179,9 @@ function doPost(e) {
       data.optimumStartActive,
       data.windSpeedMph,
       data.cloudsPct,
-      data.outdoorHumidityPct
+      data.outdoorHumidityPct,
+      data.windGustsMph,
+      data.windDirectionDeg
     ]);
 
     let meterResult = { added: 0, updated: 0 };

@@ -33,7 +33,6 @@ jobs:
           HIVE_TOKENS_JSON: ${{ secrets.HIVE_TOKENS_JSON }}
           BRIGHT_USERNAME: ${{ secrets.BRIGHT_USERNAME }}
           BRIGHT_PASSWORD: ${{ secrets.BRIGHT_PASSWORD }}
-          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
           WEATHER_LAT: ${{ secrets.WEATHER_LAT }}
           WEATHER_LON: ${{ secrets.WEATHER_LON }}
           WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
