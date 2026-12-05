@@ -1,3 +1,6 @@
+const dns = require('dns');
+dns.setDefaultResultOrder('ipv4first');
+
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
@@ -23,6 +26,89 @@ const HIVE_PRODUCTS_URL = 'https://beekeeper-uk.hivehome.com/1.0/products';
 const TOKENS_FILE_PATH = path.join(__dirname, 'hive-tokens.json');
 
 const IS_GITHUB_ACTIONS = process.env.GITHUB_ACTIONS === 'true';
+
+const DEFAULT_RETRY_ATTEMPTS = 3;
+const DEFAULT_FETCH_TIMEOUT_MS = 20000;
+const RETRY_DELAYS_MS = [2000, 3000];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatErrorWithCause(err) {
+  if (!err) return 'unknown error';
+  const base = err.message || String(err);
+  const cause = err.cause;
+  if (!cause) return base;
+
+  const causeParts = [];
+  if (cause.code) causeParts.push(`code=${cause.code}`);
+  if (cause.message && cause.message !== base) {
+    causeParts.push(cause.message);
+  } else if (typeof cause === 'string' && cause !== base) {
+    causeParts.push(cause);
+  }
+
+  if (Array.isArray(cause.errors) && cause.errors.length > 0) {
+    const inner = cause.errors
+      .map((e) => [e?.code, e?.message].filter(Boolean).join(': '))
+      .filter(Boolean);
+    if (inner.length > 0) {
+      causeParts.push(`errors=[${inner.join('; ')}]`);
+    }
+  }
+
+  if (causeParts.length === 0) {
+    return base;
+  }
+  return `${base} (cause: ${causeParts.join(', ')})`;
+}
+
+async function fetchWithRetry(url, options = {}, stepLabel = 'HTTP request', retryConfig = {}) {
+  const maxAttempts = retryConfig.maxAttempts ?? DEFAULT_RETRY_ATTEMPTS;
+  const timeoutMs = retryConfig.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      // Retry only transient 5xx responses; never retry 4xx (including auth errors)
+      if (res.status >= 500 && res.status <= 599 && attempt < maxAttempts) {
+        const delayMs = RETRY_DELAYS_MS[attempt - 1] ?? 3000;
+        console.warn(
+          `[${stepLabel}] Transient HTTP ${res.status} (attempt ${attempt}/${maxAttempts}); retrying in ${delayMs}ms...`
+        );
+        await res.text().catch(() => '');
+        await sleep(delayMs);
+        continue;
+      }
+
+      return res;
+    } catch (err) {
+      lastError = err;
+      const errDetail = formatErrorWithCause(err);
+      if (attempt < maxAttempts) {
+        const delayMs = RETRY_DELAYS_MS[attempt - 1] ?? 3000;
+        console.warn(
+          `[${stepLabel}] Transient network/timeout error (attempt ${attempt}/${maxAttempts}: ${errDetail}); retrying in ${delayMs}ms...`
+        );
+        await sleep(delayMs);
+        continue;
+      }
+      throw new Error(
+        `${stepLabel} failed after ${maxAttempts} attempts: ${errDetail}`
+      );
+    }
+  }
+
+  throw new Error(
+    `${stepLabel} failed after ${maxAttempts} attempts: ${formatErrorWithCause(lastError)}`
+  );
+}
 
 class MemoryStorage {
   constructor(initialData = {}) {
@@ -395,13 +481,13 @@ async function fetchHiveThermostat() {
   };
 
   let products = null;
-  const nodesRes = await fetch(HIVE_NODES_ALL_URL, { headers });
+  const nodesRes = await fetchWithRetry(HIVE_NODES_ALL_URL, { headers }, 'Hive API (nodes/all)');
 
   if (nodesRes.ok) {
     const nodesData = await nodesRes.json();
     products = Array.isArray(nodesData) ? nodesData : nodesData.products;
   } else {
-    const productsRes = await fetch(HIVE_PRODUCTS_URL, { headers });
+    const productsRes = await fetchWithRetry(HIVE_PRODUCTS_URL, { headers }, 'Hive API (products)');
     if (!productsRes.ok) {
       const nodesBody = await nodesRes.text().catch(() => '');
       const prodBody = await productsRes.text().catch(() => '');
@@ -510,7 +596,7 @@ async function fetchWeather(weatherLat, weatherLon) {
   });
   const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
 
-  const res = await fetch(url);
+  const res = await fetchWithRetry(url, {}, 'Open-Meteo weather fetch');
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Open-Meteo request failed (${res.status}): ${body}`);
@@ -556,14 +642,18 @@ async function fetchWeather(weatherLat, weatherLon) {
 }
 
 async function postToWebApp(webAppUrl, payload) {
-  const res = await fetch(webAppUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+  const res = await fetchWithRetry(
+    webAppUrl,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
     },
-    body: JSON.stringify(payload),
-    redirect: 'follow',
-  });
+    'Google Sheets Web App POST'
+  );
 
   const text = await res.text();
   if (!res.ok) {
@@ -577,6 +667,14 @@ async function postToWebApp(webAppUrl, payload) {
   }
 }
 
+async function runStep(stepName, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    throw new Error(`[${stepName}] ${formatErrorWithCause(err)}`);
+  }
+}
+
 async function main() {
   const weatherLat = requireEnv('WEATHER_LAT');
   const weatherLon = requireEnv('WEATHER_LON');
@@ -585,7 +683,7 @@ async function main() {
   if (!IS_GITHUB_ACTIONS) {
     console.log('Fetching Hive thermostat data...');
   }
-  const hive = await fetchHiveThermostat();
+  const hive = await runStep('Hive API fetch', () => fetchHiveThermostat());
   if (IS_GITHUB_ACTIONS) {
     console.log('Hive fetched.');
   } else {
@@ -595,7 +693,9 @@ async function main() {
   if (!IS_GITHUB_ACTIONS) {
     console.log(`Fetching Open-Meteo weather data for lat=${weatherLat}, lon=${weatherLon}...`);
   }
-  const weather = await fetchWeather(weatherLat, weatherLon);
+  const weather = await runStep('Open-Meteo weather fetch', () =>
+    fetchWeather(weatherLat, weatherLon)
+  );
   if (IS_GITHUB_ACTIONS) {
     console.log('Weather fetched.');
   } else {
@@ -624,10 +724,14 @@ async function main() {
       JSON.stringify(payload)
     );
   }
-  const webAppResponse = await postToWebApp(webAppUrl, payload);
+  const webAppResponse = await runStep('Google Sheets Web App POST', () =>
+    postToWebApp(webAppUrl, payload)
+  );
   if (IS_GITHUB_ACTIONS) {
     if (webAppResponse && webAppResponse.status === 'error') {
-      throw new Error(`Web App sync failed: ${webAppResponse.message || 'unknown error'}`);
+      throw new Error(
+        `[Google Sheets Web App POST] Web App sync failed: ${webAppResponse.message || 'unknown error'}`
+      );
     }
     console.log('Web App sync succeeded.');
   } else {
