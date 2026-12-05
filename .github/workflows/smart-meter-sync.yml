@@ -1,0 +1,75 @@
+name: Smart Meter Sync
+
+on:
+  schedule:
+    # Trigger DCC catchup every 6 hours UTC (well within Hildebrand's 1-per-2-hour limit)
+    - cron: '5 0,6,12,18 * * *'
+    # Fetch PT30M readings 90 minutes after catchup so DCC has time to populate Glowmarkt
+    - cron: '35 1,7,13,19 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sync mode (readings, catchup, or both)'
+        required: false
+        default: 'readings'
+        type: choice
+        options:
+          - readings
+          - catchup
+          - both
+      from_date:
+        description: 'Optional backfill start date (YYYY-MM-DD, UTC)'
+        required: false
+        default: ''
+        type: string
+      to_date:
+        description: 'Optional backfill end date (YYYY-MM-DD, UTC)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Fetch and print results without writing to Google Sheets'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: smart-meter-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: fetcher/package-lock.json
+
+      - name: Install fetcher dependencies
+        working-directory: fetcher
+        run: npm ci
+
+      - name: Run smart meter sync
+        env:
+          BRIGHT_USERNAME: ${{ secrets.BRIGHT_USERNAME }}
+          BRIGHT_PASSWORD: ${{ secrets.BRIGHT_PASSWORD }}
+          WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
+          BRIGHT_GAS_RESOURCE_ID: ${{ secrets.BRIGHT_GAS_RESOURCE_ID }}
+          BRIGHT_ELEC_RESOURCE_ID: ${{ secrets.BRIGHT_ELEC_RESOURCE_ID }}
+          SYNC_MODE: >-
+            ${{
+              github.event_name == 'workflow_dispatch'
+                && inputs.mode
+                || (github.event.schedule == '5 0,6,12,18 * * *' && 'catchup' || 'readings')
+            }}
+          FROM_DATE: ${{ inputs.from_date }}
+          TO_DATE: ${{ inputs.to_date }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node fetcher/smartMeterBackfill.js
